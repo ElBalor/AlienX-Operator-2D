@@ -92,7 +92,7 @@
     const shown = state.displayed || result;
     const verdict = result.items
       ? `${result.summary.fake_like_count || 0} OF ${result.count} FAKE-LIKE${result.summary.review_required_count ? ` · ${result.summary.review_required_count} REVIEW` : ""}`
-      : (result.label === "fake-like" ? "FAKE-LIKE SIGNAL" : result.flagged_for_review ? "REVIEW REQUIRED" : "NOT FLAGGED");
+      : (shown.verdict?.headline || (result.label === "fake-like" ? "FAKE-LIKE SIGNAL" : result.flagged_for_review ? "REVIEW REQUIRED" : "NOT FLAGGED"));
     const itemLines = result.items
       ? result.items.map((item) => `${item.filename}: ${Number(item.fake_score_percent).toFixed(2)}% · ${item.label}`)
       : [`Image: ${result.image?.width} × ${result.image?.height}`];
@@ -106,6 +106,10 @@
       `Checkpoint: epoch ${result.model?.checkpoint_epoch ?? result.checkpoint_epoch ?? "—"}`,
       `Device: ${result.gpu_name || result.device || "—"}`,
       ...itemLines,
+      shown.domain_predictions?.[0]
+        ? `Domain head: ${shown.domain_predictions[0].label} (${shown.domain_predictions[0].probability_percent}%) · ` +
+          shown.domain_predictions.slice(1, 3).map((entry) => `${entry.label} ${entry.probability_percent}%`).join(" · ")
+        : "",
       shown.domain?.nearest_fake || shown.domain?.nearest_real
         ? `Closest trained profile: ${[shown.domain?.nearest_fake, shown.domain?.nearest_real].filter(Boolean).map((entry) => `${entry.label} (avg ${entry.mean_fake_score_percent}%)`).join(" · ")}`
         : "",
@@ -239,18 +243,15 @@
     $("score-fill").style.width = `${Math.max(0, Math.min(100, fakePct ?? 0))}%`;
     $("threshold-marker").style.left = `${Math.max(0, Math.min(100, thresholdPct))}%`;
     $("threshold-label").textContent = `${thresholdPct.toFixed(2)}%`;
-    $("verdict").textContent = !hasScore ? "NOT PROCESSED" : aiLike ? "AI-GENERATED OR MANIPULATED" : reviewRequired ? "UNCONFIRMED — REVIEW" : "NO MANIPULATION SIGNAL";
-    $("verdict").className = aiLike ? "" : reviewRequired ? "review-required-verdict" : "not-flagged-verdict";
-    $("verdict-sub").textContent = batchCount > 1
-      ? `${item.filename || `image ${index + 1}`} · ${decision}`
-      : item.processing_error
-        || (aiLike
-          ? "Fake-class score crossed the validation threshold: treat this as deepfake, AI-generated, or synthetically manipulated media. The model cannot name the exact generator."
-          : reviewRequired
-            ? "The engine did not establish authenticity, so this image is flagged for review rather than called real."
-            : "Fake-class score stayed below the cutoff. This result does not verify the image is real.");
-    $("verdict-icon").textContent = aiLike ? "F" : reviewRequired ? "!" : "?";
-    $("verdict-icon").className = `verdict-icon ${aiLike ? "" : reviewRequired ? "review-required" : "not-flagged"}`;
+    const verdict = item.verdict || null;
+    const tone = verdict?.tone || (aiLike ? "fake" : reviewRequired ? "review" : "real");
+    $("verdict").textContent = verdict?.headline
+      || (!hasScore ? "NOT PROCESSED" : aiLike ? "AI-GENERATED OR MANIPULATED" : reviewRequired ? "UNCONFIRMED — REVIEW" : "NO MANIPULATION SIGNAL");
+    $("verdict").className = tone === "fake" ? "" : tone === "review" ? "review-required-verdict" : "not-flagged-verdict";
+    $("verdict-sub").textContent = verdict?.detail
+      || (batchCount > 1 ? `${item.filename || `image ${index + 1}`} · ${decision}` : decision);
+    $("verdict-icon").textContent = tone === "fake" ? "F" : tone === "review" ? "!" : "R";
+    $("verdict-icon").className = `verdict-icon ${tone === "fake" ? "" : tone === "review" ? "review-required" : "not-flagged"}`;
     $("shift-chip").hidden = !domainShift;
     $("real-score").textContent = realPct == null ? "—" : `${realPct.toFixed(2)}%`;
     $("fake-score").textContent = pctText(fakePct);
@@ -270,6 +271,40 @@
     $("tech-model").textContent = String(item.model?.name || "The Oracle Hybrid Image Detector").toUpperCase();
     $("tech-decision").textContent = String(item.model?.decision_rule || `FAKE SCORE ≥ ${thresholdPct.toFixed(2)}%`).toUpperCase();
     $("tech-device").textContent = (item.gpu_name || item.device || "—").toUpperCase();
+    renderDomain(item);
+    renderWhy(item.why);
+    renderViews(item);
+  };
+
+  const renderDomain = (item) => {
+    const predictions = Array.isArray(item.domain_predictions) ? item.domain_predictions : [];
+    if (predictions.length) {
+      $("domain-breakdown").hidden = false;
+      const confidence = item.domain_head_confidence;
+      $("domain-head-method").textContent = confidence
+        ? `SIX-WAY HEAD · ${String(confidence).toUpperCase()} CONFIDENCE`
+        : "SIX-WAY HEAD · SOFTMAX";
+      $("domain-prob-list").replaceChildren(...predictions.map((entry) => {
+        const row = document.createElement("div");
+        row.className = `view-row domain-row ${entry.kind}`;
+        const name = document.createElement("span");
+        name.textContent = String(entry.label).toUpperCase();
+        const track = document.createElement("span");
+        track.className = "view-track";
+        const fill = document.createElement("i");
+        fill.style.width = `${Math.max(0, Math.min(100, Number(entry.probability_percent)))}%`;
+        track.append(fill);
+        const value = document.createElement("b");
+        value.textContent = `${Number(entry.probability_percent).toFixed(1)}%`;
+        row.append(name, track, value);
+        return row;
+      }));
+      $("domain-fit").hidden = true;
+      $("domain-fit").textContent = "";
+      return;
+    }
+    $("domain-breakdown").hidden = true;
+    $("domain-prob-list").replaceChildren();
     const fit = item.domain;
     const fitParts = [];
     if (fit?.nearest_fake) fitParts.push(`fake side: ${fit.nearest_fake.label.toLowerCase()} (avg ${fit.nearest_fake.mean_fake_score_percent}%)`);
@@ -278,8 +313,6 @@
     $("domain-fit").textContent = fitParts.length
       ? `Closest trained score profile — ${fitParts.join(" · ")}. Proximity to a training distribution, not an identification.`
       : "";
-    renderWhy(item.why);
-    renderViews(item);
   };
 
   const renderBatch = (result) => {
@@ -291,13 +324,18 @@
     const rows = items.map((item, index) => {
       const row = document.createElement("button");
       row.type = "button";
-      row.className = `batch-result-row ${item.label === "fake-like" ? "flagged" : item.flagged_for_review ? "review-required" : "not-flagged"}${index === 0 ? " selected" : ""}`;
+      const rowTone = item.verdict?.tone || (item.label === "fake-like" ? "fake" : item.flagged_for_review ? "review" : "real");
+      row.className = `batch-result-row ${rowTone === "fake" ? "flagged" : rowTone === "review" ? "review-required" : "not-flagged"}${index === 0 ? " selected" : ""}`;
       const name = document.createElement("span");
       name.textContent = item.filename || `image ${index + 1}`;
       const score = document.createElement("b");
       score.textContent = pctText(item.fake_score_percent);
       const label = document.createElement("small");
-      label.textContent = item.processing_error ? "UNPROCESSABLE" : item.label === "fake-like" ? "FAKE-LIKE" : item.flagged_for_review ? "REVIEW REQUIRED" : "NOT FLAGGED";
+      label.textContent = item.processing_error ? "UNPROCESSABLE"
+        : item.verdict?.code === "not-detected" ? "NOT DETECTED"
+          : item.verdict?.code === "fake-like" || item.label === "fake-like" ? "FAKE-LIKE"
+            : item.verdict?.code === "conflict" ? "CONFLICT"
+              : item.flagged_for_review ? "REVIEW REQUIRED" : "NOT FLAGGED";
       row.append(name, score, label);
       row.title = item.processing_error || `Show the full readout for ${item.filename || `image ${index + 1}`}`;
       row.addEventListener("click", () => {

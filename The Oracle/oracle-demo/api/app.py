@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from oracle import OracleHybridDetector
+from oracle.domain_head import DOMAIN_KINDS, DOMAIN_KEYS, DOMAIN_LABELS, build_domain_head
 from oracle.features import forensic_features, jpeg_error_level
 
 APP_DIR = Path(__file__).resolve().parent
@@ -40,6 +41,9 @@ checkpoint_epoch: int | None = None
 load_error: str | None = None
 domain_rows: list[dict] = []
 domain_split: str | None = None
+domain_head = None
+domain_labels: list[str] = []
+domain_metrics: dict | None = None
 
 # The checkpoint has a single real/fake head. These are the training domains it
 # was fitted and evaluated on; they are reported as measured reliability, never
@@ -85,6 +89,23 @@ def _load_domain_rows(payload: dict) -> None:
         return
 
 
+def _load_domain_head(payload: dict) -> None:
+    """Attach the optional six-domain head that train_domain_head.py merges in."""
+    global domain_head, domain_labels, domain_metrics
+    domain_head, domain_labels, domain_metrics = None, [], None
+    state = payload.get("domain_head")
+    if not state:
+        return
+    labels = tuple(payload.get("domain_labels") or DOMAIN_KEYS)
+    head_config = payload.get("domain_head_config") or {}
+    head = build_domain_head(state, in_features=int(head_config.get("in_features", 512)),
+                             labels=labels, hidden=int(head_config.get("hidden", 256)),
+                             dropout=float(head_config.get("dropout", 0.2)))
+    domain_head = head.to(DEVICE).eval()
+    domain_labels = list(labels)
+    domain_metrics = payload.get("domain_metrics")
+
+
 def _domain_fit(score: float) -> dict:
     """Nearest trained domain on the same fake-class score scale."""
     def nearest(kind: str) -> dict | None:
@@ -99,7 +120,60 @@ def _domain_fit(score: float) -> dict:
 
     return {"nearest_fake": nearest("fake"), "nearest_real": nearest("real"),
             "basis": "distance between this image's fake-class score and the average score the checkpoint produced on each trained domain",
-            "caveat": "The checkpoint has one real/fake head. This is score proximity, not a generator identification."}
+            "caveat": "Score proximity, not a classifier output. A trained domain head replaces this when the checkpoint has one."}
+
+
+def _resolve_verdict(fake_score: float, is_fake_like: bool, review_required: bool,
+                     domain_predictions: list[dict] | None) -> dict:
+    """One answer, not two. The binary head and the domain head must agree.
+
+    Every branch states what the engine actually concluded, and disagreement
+    between the two heads becomes an explicit review state rather than a page
+    that says "unconfirmed" above a domain guess.
+    """
+    threshold = float(validation_threshold or 0)
+    top = domain_predictions[0] if domain_predictions else None
+    fake_percent = round(fake_score * 100, 2)
+    threshold_percent = round(threshold * 100, 2)
+    if top is not None and top["kind"] == "real" and is_fake_like:
+        return {"code": "conflict", "tone": "review", "headline": "CONFLICTING SIGNALS",
+                "detail": (f"Fake-class score {fake_percent}% is above the {threshold_percent}% cutoff, "
+                           f"but the six-way head places this closest to {top['label']} "
+                           f"({top['probability_percent']}%). Treat as unverified and review by hand.")}
+    if top is not None and top["kind"] == "fake" and not is_fake_like:
+        return {"code": "conflict", "tone": "review", "headline": "CONFLICTING SIGNALS",
+                "detail": (f"Fake-class score {fake_percent}% is below the {threshold_percent}% cutoff, "
+                           f"but the six-way head places this closest to {top['label']} "
+                           f"({top['probability_percent']}%). Treat as unverified and review by hand.")}
+    if is_fake_like:
+        detail = (f"Fake-class score {fake_percent}% crossed the {threshold_percent}% cutoff." +
+                  (f" Most like {top['label']} ({top['probability_percent']}%)." if top else ""))
+        return {"code": "fake-like", "tone": "fake", "headline": "AI-GENERATED OR MANIPULATED",
+                "detail": detail}
+    if top is not None:
+        return {"code": "not-detected", "tone": "real", "headline": "NOT DETECTED AS SYNTHETIC",
+                "detail": (f"Fake-class score {fake_percent}% is below the {threshold_percent}% cutoff and the "
+                           f"six-way head places this closest to {top['label']} "
+                           f"({top['probability_percent']}%). This is the engine's reading, not proof of authenticity.")}
+    return {"code": "review-required" if review_required else "below-threshold",
+            "tone": "review" if review_required else "real",
+            "headline": "UNCONFIRMED — REVIEW" if review_required else "NO MANIPULATION SIGNAL",
+            "detail": (f"Fake-class score {fake_percent}% is below the {threshold_percent}% cutoff. "
+                       "Fail-closed mode does not present a below-threshold result as real.")}
+
+
+def _domain_predictions(embeddings: torch.Tensor) -> list[dict] | None:
+    """Softmax of the six-way head on the mean embedding across views."""
+    if domain_head is None:
+        return None
+    with torch.inference_mode():
+        logits = domain_head(embeddings.mean(dim=0, keepdim=True).to(DEVICE).float())
+        probabilities = torch.softmax(logits, dim=-1)[0].cpu().tolist()
+    rows = [{"key": key, "label": DOMAIN_LABELS.get(key, key),
+             "kind": DOMAIN_KINDS.get(key, "fake"),
+             "probability_percent": round(float(probability) * 100, 2)}
+            for key, probability in zip(domain_labels, probabilities)]
+    return sorted(rows, key=lambda row: row["probability_percent"], reverse=True)
 
 
 @app.on_event("startup")
@@ -121,6 +195,7 @@ def load_checkpoint() -> None:
         validation_threshold = float(payload["validation_threshold"])
         checkpoint_epoch = int(payload["epoch"])
         _load_domain_rows(payload)
+        _load_domain_head(payload)
         load_error = None
     except Exception as exc:
         model = None
@@ -205,6 +280,8 @@ def health() -> dict:
 @app.get("/api/model")
 def model_card() -> dict:
     return {"name": "The Oracle Hybrid Image Detector", "checkpoint_epoch": checkpoint_epoch,
+            "domain_head": {"available": domain_head is not None, "labels": domain_labels,
+                            "metrics": domain_metrics},
             "threshold": validation_threshold,
             "threshold_percent": round(float(validation_threshold or 0) * 100, 2) if validation_threshold is not None else None,
             "fail_closed": FAIL_CLOSED, "decision_rule": "fake_score >= validation-selected threshold",
@@ -218,8 +295,11 @@ def model_card() -> dict:
 def _review_result(error: str) -> dict:
     return {"label": "review-required", "flagged_for_review": True,
             "decision_text": "could not be processed; flagged for review", "fake_score": None, "real_score": None,
+            "verdict": {"code": "review-required", "tone": "review", "headline": "NOT PROCESSED",
+                        "detail": "The input could not be decoded, so no score was produced."},
             "fake_score_percent": None, "threshold": validation_threshold,
             "threshold_percent": round(float(validation_threshold or 0) * 100, 2), "processing_error": error,
+            "domain_predictions": None, "domain_head_available": domain_head is not None,
             "device": str(DEVICE), "gpu_name": torch.cuda.get_device_name(DEVICE) if DEVICE.type == "cuda" else None,
             "notice": "The input could not be processed. It was flagged for review; no fake score was invented."}
 
@@ -237,6 +317,9 @@ def _analyze_raw(raw: bytes) -> dict:
     try:
         _, probabilities = aggregate(features)
         fake_score = float(probabilities[1].cpu())
+        with torch.inference_mode():
+            embeddings = model.forward_penultimate(features.to(DEVICE, non_blocking=True)).float()  # type: ignore[union-attr]
+        domain_predictions = _domain_predictions(embeddings)
         if not (0.0 <= fake_score <= 1.0):
             raise HTTPException(503, "The model produced an invalid score for this image.")
         with torch.inference_mode():
@@ -291,6 +374,12 @@ def _analyze_raw(raw: bytes) -> dict:
             "why": {"method": "input-family ablation sensitivity across views", "summary": why, "items": sensitivity,
                     "caveat": "These are model-sensitivity checks, not proof that a specific edit caused the classification."},
             "domain": _domain_fit(fake_score),
+            "domain_predictions": domain_predictions,
+            "domain_head_available": domain_head is not None,
+            "verdict": _resolve_verdict(fake_score, is_fake_like, review_required, domain_predictions),
+            "domain_head_confidence": ("low" if domain_predictions and domain_predictions[0]["probability_percent"] < 40
+                                       else "moderate" if domain_predictions and domain_predictions[0]["probability_percent"] < 65
+                                       else "high" if domain_predictions else None),
             "notice": "The Oracle checkpoint and architecture are unchanged. A below-threshold result is never proof of authenticity; fail-closed mode marks it for review."}
 
 

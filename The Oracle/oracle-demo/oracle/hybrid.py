@@ -87,7 +87,14 @@ class OracleHybridDetector(nn.Module):
         return [{"params": head_parameters, "lr": head_lr},
                 {"params": backbone_parameters, "lr": backbone_lr}]
 
+    def forward_penultimate(self, x: torch.Tensor) -> torch.Tensor:
+        """Return the fused 512-d representation that feeds the real/fake linear."""
+        return self.fusion[:-1](self._embed(x))
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.fusion(self._embed(x))
+
+    def _embed(self, x: torch.Tensor) -> torch.Tensor:
         if x.ndim != 4 or x.shape[1] != 9:
             raise ValueError(f"hybrid input must have shape [B,9,H,W], got {tuple(x.shape)}")
         rgb, forensic = x[:, :3].float(), x[:, 3:].float()
@@ -130,4 +137,4 @@ class OracleHybridDetector(nn.Module):
             )
         weights = torch.softmax((nodes * self.pool_query).sum(-1) / math.sqrt(nodes.shape[-1]), dim=-1)
         geometry_features = (nodes * weights[..., None]).sum(dim=1)
-        return self.fusion(torch.cat((*rgb_features, geometry_features), dim=-1))
+        return torch.cat((*rgb_features, geometry_features), dim=-1)

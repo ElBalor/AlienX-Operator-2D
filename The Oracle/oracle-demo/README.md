@@ -17,6 +17,26 @@ If the launcher says CUDA is unavailable, activate the Python environment that a
 - A “Trained domains” map below the workspace, loaded from `GET /api/model`: every domain the checkpoint was fitted and evaluated on, with the detection rate it actually measured on synthetic domains and the false-alarm rate on real ones. Photoshop-style edits are marked train-only because no held-out measurement exists.
 - Up to eight images per run. Each row in the batch list is selectable and loads that image's full readout (score, sensitivity, channels, metadata). Unprocessable files are reported per row instead of failing the run.
 
+### One verdict, not two
+
+The readout never shows the binary head and the domain head as separate answers. `_resolve_verdict` combines them:
+
+| Binary head | Domain head top class | Headline |
+|---|---|---|
+| above threshold | synthetic class | **AI-GENERATED OR MANIPULATED**, naming the closest domain |
+| above threshold | real class | **CONFLICTING SIGNALS** — review by hand |
+| below threshold | real class | **NOT DETECTED AS SYNTHETIC**, naming the closest domain |
+| below threshold | synthetic class | **CONFLICTING SIGNALS** — review by hand |
+| below threshold | head absent | **UNCONFIRMED — REVIEW** (fail-closed) |
+
+Batch rows use the same verdict, so a list can never say "review" for an image whose panel says "not detected as synthetic".
+
+### Six-domain head (optional)
+
+If the checkpoint contains a head trained by `finetune/train_domain_head.py`, the readout adds a **DOMAIN BREAKDOWN** with the softmax over the six trained domains and a confidence band (`LOW` under 40% top probability, `MODERATE` under 65%). With no head in the checkpoint the panel is hidden and the score-proximity line is shown instead, clearly labelled as proximity.
+
+The head is not part of the released checkpoint yet: `api/best.pt` is binary only, so production currently shows the proximity line. To enable real domain predictions, train the head on the mixture and point `ORACLE_CHECKPOINT` at the merged checkpoint (or replace `api/best.pt`).
+
 ### What the model can and cannot say
 
 The checkpoint has **one real/fake head**. It answers “does this look synthetic or manipulated?”; it does not have a per-generator or per-domain classifier, so it cannot declare “this is AI art” rather than “this is a deepfake”. The trained-domains map reports measured reliability per domain, and the readout's “closest trained score profile” line compares this image's score against the average score the checkpoint produced on each domain. That is proximity to a training distribution, clearly labelled as such, not an identification.

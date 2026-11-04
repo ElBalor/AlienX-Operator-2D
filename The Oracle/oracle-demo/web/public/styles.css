@@ -41,3 +41,9 @@
 .domain-cell.unevaluated{opacity:.62}
 .domain-cell.unevaluated .domain-rate{color:#6c7f84}
 .domain-fit{margin:8px 0 0;padding:7px 9px;border-left:2px solid #315060;background:#0a1419;color:#8ea6a8;font:7px var(--mono);line-height:1.7;letter-spacing:.04em}
+/* Six-way domain head readout */
+.domain-breakdown{margin-top:9px;padding:9px 10px;border:1px solid #2c4a44;background:#0a1519}
+.domain-row{grid-template-columns:152px minmax(0,1fr) 44px}
+.domain-row.real .view-track i{background:linear-gradient(90deg,#3c6f5a,var(--acid))}
+.domain-row b{color:var(--acid)}
+.domain-breakdown .why-foot{margin-top:8px}

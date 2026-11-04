@@ -66,6 +66,11 @@
               <div class="view-panel"><div class="why-heading"><span><span class="why-spark">◈</span> SIGNAL CHANNELS</span><small id="view-spread-label">VIEW SPREAD —</small></div><p class="view-aggregation" id="view-aggregation">—</p><div class="view-list" id="view-list"></div></div>
               <div class="result-meta"><span>IMAGE <b id="image-size">—</b></span><span>MODEL <b id="model-epoch">—</b></span><span>DEVICE <b id="result-device">—</b></span></div>
               <p class="model-note" id="result-notice"></p>
+              <div class="domain-breakdown" id="domain-breakdown" hidden>
+                <div class="why-heading"><span><span class="why-spark">◇</span> DOMAIN BREAKDOWN</span><small id="domain-head-method">SIX-WAY HEAD · SOFTMAX</small></div>
+                <div class="view-list" id="domain-prob-list"></div>
+                <p class="why-foot">Trained on the mixture's bucket labels. A best guess at the suspected source, not proof, and no more reliable than the domain map below reports.</p>
+              </div>
               <p class="domain-fit" id="domain-fit" hidden></p>
               <div class="batch-results" id="batch-results" hidden></div>
               <div class="result-actions" aria-label="Analysis actions">
