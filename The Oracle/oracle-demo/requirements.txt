@@ -1,0 +1,9 @@
+--index-url https://pypi.org/simple
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+fastapi==0.115.12
+python-multipart==0.0.20
+numpy>=1.26,<3
+Pillow>=10.4,<12
+torch==2.8.0+cpu
+torchvision==0.23.0+cpu
