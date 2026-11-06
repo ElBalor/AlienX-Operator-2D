@@ -4,7 +4,7 @@ Manifolds, with a Cross-PDE Demonstration on Gross-Pitaevskii
 
 CREATORS
 Yaka, Eric Heylel Danjuma (Elbàlor / The Digital Necromancer)
-Affiliation: Capital Software / Next Gen Tech, Abuja, Nigeria
+Affiliation: Independent researcher, Abuja, Nigeria
 
 DESCRIPTION
 AlienX 2D (Isomorphic Spatial Net) is a neural operator that operates on

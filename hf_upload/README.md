@@ -10,7 +10,7 @@ manifolds instead of fixed grids, with native rotation and scale invariance.
 
 **The grid is dead. The manifold is awake.**
 
-Created by Eric Heylel Danjuma Yaka, Capital Software / Next Gen Tech.
+Created by Eric Heylel Danjuma Yaka.
 
 
 ## What's in this release

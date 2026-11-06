@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "the-oracle-va"
+version = "0.1.0"
+description = "Video and audio branches for The Oracle multimodal forensic detector"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24",
+  "Pillow>=10.0",
+  "scipy>=1.10",
+  "soundfile>=0.12",
+]
+
+[project.optional-dependencies]
+video = []
+audio = ["soundfile>=0.12", "scipy>=1.10"]
+train = ["torch>=2.3"]
+hf = ["datasets==3.0.1", "huggingface_hub>=0.25,<1.0", "pyarrow>=19,<24"]
+all = [
+  "soundfile>=0.12",
+  "scipy>=1.10",
+  "torch>=2.3",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]

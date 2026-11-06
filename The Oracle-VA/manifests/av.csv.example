@@ -1,0 +1,8 @@
+video_path,audio_path,video_label,audio_label,joint_label,source_group,identity_group,generator,split,audio_offset_sec
+media/real_001.mp4,media/real_001.wav,real,real,real,source_001,person_001,none,train,0
+media/fake_video_001.mp4,media/original_audio_001.wav,fake,real,fake,source_002,person_002,face_swap_x,train,0
+media/real_video_002.mp4,media/fake_audio_002.wav,real,fake,fake,source_003,speaker_003,tts_x,train,0
+media/validation_real_001.mp4,media/validation_real_001.wav,real,real,real,source_val_001,person_val_001,none,validation,0
+media/validation_fake_001.mp4,media/validation_fake_001.wav,fake,fake,fake,source_val_002,person_val_002,av_synthesis_y,validation,0
+media/test_real_001.mp4,media/test_real_001.wav,real,real,real,source_test_001,person_test_001,none,test,0
+media/test_fake_001.mp4,media/test_fake_001.wav,fake,fake,fake,source_test_002,person_test_002,av_synthesis_y,test,0

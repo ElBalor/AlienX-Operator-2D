@@ -1,0 +1,3 @@
+path,label,source_video,identity,generator,split
+media/clip_001.mp4,real,source_001,person_001,none,train
+media/clip_002.mp4,fake,source_001,person_001,face_swap_x,train

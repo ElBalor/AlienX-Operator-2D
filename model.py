@@ -15,7 +15,7 @@ instead of fixed grids. Native rotation and scale invariance through:
     The grid is dead. The manifold is awake.
 
 Eric Yaka (Elbalor / The Digital Necromancer)
-Capital Software - Grimoire of Elbalor
+Grimoire of Elbalor
 """
 
 import math
@@ -78,7 +78,7 @@ def get_cached_iso_knn(grid_size, device):
 # ==============================================================================
 
 class ISNBlock(nn.Module):
-    """
+    """             
     One message-passing block.
 
     Edge features: [h_i, h_j, mag, cos(phase), sin(phase), z_depth]
@@ -225,7 +225,7 @@ class AlienXOperator(nn.Module):
         anchor_weights = torch.softmax(k / self.anchor_temperature, dim=1)  # (B, N)
         m = torch.einsum('bn,bnd->bd', anchor_weights, coords)              # (B, 2) k-weighted centroid
         x_weighted = coords * anchor_weights.unsqueeze(-1)  # (B, N, 2)
-        S = torch.einsum('bnd,bnc->bdc', x_weighted, x_weighted)  # (B, 2, 2)
+        S = torch.einsum('bnd,bnc->bdc', x_weighted, x_weighted)  # (B, 2, 2)l
         eigenvalues, eigenvectors = torch.linalg.eigh(S)
         ref_vec = eigenvectors[..., -1]  # leading eigenvector, (B, 2)
         ref_vec = ref_vec / (ref_vec.norm(dim=-1, keepdim=True) + 1e-8)

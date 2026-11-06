@@ -1,0 +1,26 @@
+{
+  "n": 5000,
+  "roc_auc": 0.9239939431152813,
+  "roc_auc_if_flipped": 0.07600605688471877,
+  "real_examples": 779,
+  "fake_examples": 4221,
+  "mean_fake_probability_on_real": 0.21545855694512678,
+  "mean_fake_probability_on_fake": 0.9026408314741887,
+  "predicted_fake_fraction": 0.7624,
+  "threshold": 0.9714658856391907,
+  "accuracy": 0.8662,
+  "balanced_accuracy": 0.8527122623936373,
+  "precision_fake": 0.965897166841553,
+  "recall_fake": 0.8723051409618574,
+  "f1_fake": 0.9167185360388398,
+  "confusion_matrix_real_fake": [
+    [
+      649,
+      130
+    ],
+    [
+      539,
+      3682
+    ]
+  ]
+}

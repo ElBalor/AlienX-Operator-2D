@@ -15,7 +15,7 @@ instead of fixed grids. Native rotation and scale invariance through:
     The grid is dead. The manifold is awake.
 
 Eric Yaka (Elbalor / The Digital Necromancer)
-Capital Software - Grimoire of Elbalor
+Grimoire of Elbalor
 """
 
 import math

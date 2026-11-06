@@ -1,0 +1,3 @@
+path,label,speaker_id,source_recording,generator,split
+media/utterance_001.wav,real,speaker_001,recording_001,none,train
+media/utterance_002.wav,fake,speaker_001,recording_001,voice_conversion_x,train

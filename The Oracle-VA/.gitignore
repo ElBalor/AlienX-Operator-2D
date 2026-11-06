@@ -1,0 +1,11 @@
+# Never commit media, checkpoints, credentials, or experiment outputs.
+media/
+data/
+checkpoints/
+runs/*
+!runs/.gitkeep
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
