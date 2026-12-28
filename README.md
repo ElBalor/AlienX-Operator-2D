@@ -1,4 +1,4 @@
-# The AlienX-Operator, with Isomorphic Spatial Net (ISN) — 2D Release v3: Isotropic Stencil + Gross-Pitaevskii
+# The AlienX-Operator, with Isomorphic Spatial Net (ISN) :2D Release v3: Isotropic Stencil + Gross-Pitaevskii
 
 **Isomorphic Spatial Net** : A neural operator that operates on continuous geometric
 manifolds instead of fixed grids, with native rotation and scale invariance.
@@ -185,4 +185,4 @@ fiber-bundle message passing. The 3D frontier (SO(3)) lives in `../AlienX-S03-In
 
 From The Grimoire of Elbàlor The Digital Necromancer.
 
-AGPL-3.0 — see [LICENSE](LICENSE).
+AGPL-3.0 : see [LICENSE](LICENSE).
