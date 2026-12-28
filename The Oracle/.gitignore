@@ -1,5 +1,7 @@
 data/
 runs/
+archive/
 __pycache__/
 *.py[cod]
 .venv/
+.av_smoke/

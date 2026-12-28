@@ -12,11 +12,11 @@ import io
 import numpy as np
 import torch
 import torch.nn.functional as F
-from PIL import Image, ImageChops
 
 
-def jpeg_error_level(image: Image.Image, quality: int = 90) -> torch.Tensor:
+def jpeg_error_level(image, quality: int = 90) -> torch.Tensor:
     """Return grayscale JPEG recompression difference in [0, 1], shape 1xHxW."""
+    from PIL import Image, ImageChops
     if image.mode != "RGB":
         image = image.convert("RGB")
     buffer = io.BytesIO()

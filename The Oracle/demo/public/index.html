@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#080b12">
+    <meta name="description" content="The Oracle — multimodal deepfake detector. Name the manipulation, not just real/fake.">
+    <title>The Oracle — Signal Lab</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23080b12'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%2385e8db' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%23b6ed7a'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="/styles.css">
+    <script src="/config.js"></script>
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <div class="ambient ambient-a"></div><div class="ambient ambient-b"></div>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="identity" href="/" aria-label="The Oracle Signal Lab">
+          <span class="sigil"><i></i><b>O</b></span>
+          <span class="identity-copy"><strong>THE ORACLE</strong><small>SIGNAL LAB <i>·</i> MULTIMODAL</small></span>
+        </a>
+        <div class="engine-status"><span class="pulse-dot" id="api-dot"></span><div><strong id="api-state">ENGINE STARTING</strong><small id="engine-device">CONNECTING TO CHECKPOINT</small></div><span class="engine-divider"></span><span class="local-chip">LOCAL RUN</span></div>
+      </header>
+
+      <main>
+        <section class="hero">
+          <div class="hero-copy">
+            <div class="kicker"><span></span> MULTIMODAL FORENSICS <em>01—04</em></div>
+            <h1>Truth leaves<br><span>a fingerprint.</span></h1>
+            <p>Feed the engine an image, audio clip, video, or a link. The Oracle names the manipulation type — deepfake, face2face, faceswap, neuraltextures — not just real or fake.</p>
+          </div>
+          <div class="hero-orbit" aria-hidden="true"><div class="orbit-ring ring-one"></div><div class="orbit-ring ring-two"></div><div class="orbit-ring ring-three"></div><div class="orbit-core"><span>O</span><i></i></div><b class="orbit-tag tag-top">ISN / SO(2)</b><b class="orbit-tag tag-right">QSA / COMPLEX</b><b class="orbit-tag tag-bottom">ENGINE / ONLINE</b></div>
+        </section>
+
+        <section class="modality-tabs" id="modality-tabs">
+          <button class="modality-tab active" data-modality="image"><span class="tab-icon">IMG</span> IMAGE</button>
+          <button class="modality-tab" data-modality="audio"><span class="tab-icon">AUD</span> AUDIO</button>
+          <button class="modality-tab" data-modality="video"><span class="tab-icon">VID</span> VIDEO</button>
+          <button class="modality-tab" data-modality="link"><span class="tab-icon">URL</span> PASTE LINK</button>
+        </section>
+
+        <section class="workspace" aria-label="The Oracle analysis workspace">
+          <section class="image-console panel" id="upload-panel">
+            <div class="panel-top"><div><span class="panel-index">INPUT STREAM</span><span class="panel-name" id="panel-name">Image specimen</span></div><span class="corner-icon" id="panel-icon">↗</span></div>
+            <input id="file-input" type="file" hidden>
+            <div class="drop-stage" id="drop-content">
+              <div class="reticle reticle-a"></div><div class="reticle reticle-b"></div>
+              <div class="upload-emblem" id="upload-emblem"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 22V6m0 0-6 6m6-6 6 6M6 21v5h20v-5"/></svg><span></span></div>
+              <h2 id="drop-title">Place files in chamber</h2>
+              <p id="drop-hint">Drop one or more files here, or select from your device.</p>
+              <button id="choose-button" class="button choose-button" type="button">SELECT FILES <b>+</b></button>
+              <div class="format-line" id="format-line-wrap"><i></i><span id="format-line">RGB + 6 FORENSIC MAPS</span></div>
+            </div>
+            <div class="image-preview" id="preview-wrap" hidden>
+              <img id="preview" alt="Selected file preview">
+              <div class="preview-caption"><div><span class="live-dot"></span><span id="file-name">LOADED</span></div>
+              <button id="remove-button" type="button" aria-label="Remove">REMOVE <b>×</b></button></div>
+            </div>
+            <div class="panel-bottom"><span><i class="tiny-square"></i><b id="upload-status">WAITING FOR INPUT</b></span><span id="modality-badge" class="modality-badge">IMAGE</span></div>
+          </section>
+
+          <section class="link-console panel" id="link-panel" hidden>
+            <div class="panel-top"><div><span class="panel-index">LINK VERIFICATION</span><span class="panel-name">Paste a URL</span></div><span class="corner-icon">↗</span></div>
+            <div class="link-stage">
+              <p>Paste a link to an image, audio clip, or video. The Oracle fetches it and runs the same forensic pipeline — no download required by you.</p>
+              <div class="link-row">
+                <input id="link-input" type="url" placeholder="https://example.com/media.mp4" autocomplete="off">
+                <button id="verify-link-button" class="button analyze-button" type="button">VERIFY <b>↗</b></button>
+              </div>
+              <small class="link-note">Supports direct media URLs and YouTube/social links. The Oracle fetches, scores, and (if you want) lets you download the source media.</small>
+            </div>
+            <div class="link-download" id="link-download" hidden>
+              <a id="link-download-button" class="button" href="#" download>DOWNLOAD SOURCE MEDIA ↘</a>
+              <span id="link-download-title" class="link-download-title"></span>
+            </div>
+            <div class="panel-bottom"><span><i class="tiny-square"></i><b id="link-status">WAITING FOR LINK</b></span><span>NO UPLOAD NEEDED</span></div>
+          </section>
+
+          <section class="readout-console panel" aria-live="polite">
+            <div class="panel-top"><div><span class="panel-index">INFERENCE OUTPUT</span><span class="panel-name">Signal readout</span></div><span class="readout-code">ORC—MM / 09</span></div>
+            <div class="idle-stage" id="empty-result"><div class="idle-glyph"><span class="idle-cross cross-h"></span><span class="idle-cross cross-v"></span><div class="idle-circle"><b>O</b></div></div><span class="idle-label">NO SPECIMEN ANALYZED</span><small>Awaiting input</small></div>
+            <div class="scanning-stage" id="loading-result" hidden><div class="scan-core"><div class="scan-wave"></div><span>O</span></div><div class="scan-text"><b>SCANNING SIGNAL</b><small id="loading-caption">Fetching &amp; building forensic maps…</small></div><div class="scan-progress"><i></i></div></div>
+            <div class="result-stage" id="scored-result" hidden>
+              <div class="verdict-line"><div><span class="panel-index">MODEL DECISION</span><h2 id="verdict">—</h2><p id="verdict-sub">—</p></div><div class="verdict-flags"><span class="verdict-icon" id="verdict-icon">O</span></div></div>
+
+              <div class="manipulation-panel">
+                <div class="why-heading"><span><span class="why-spark">◇</span> MANIPULATION TYPE</span><small id="manip-confidence">SOFTMAX OVER 5 CLASSES</small></div>
+                <div class="manip-chip" id="manip-chip">—</div>
+                <div class="manip-bars" id="manip-bars"></div>
+              </div>
+
+              <div class="score-wrap"><div class="score-head"><span id="score-label">FAKE-CLASS SCORE</span><span>MODEL OUTPUT</span></div><div class="score-value"><strong id="score-number">—</strong><small>%</small><div class="score-threshold">THRESHOLD <b id="threshold-label">—</b></div></div><div class="score-bar"><span id="score-fill"></span><i id="threshold-marker"></i></div></div>
+
+              <div class="modality-scores" id="modality-scores"></div>
+
+              <p class="model-note" id="result-notice"></p>
+              <div class="result-meta"><span>MODALITY <b id="result-modality">&mdash;</b></span><span>DEVICE <b id="result-device">&mdash;</b></span></div>
+              <div class="result-actions">
+                <button id="copy-report-button" class="text-action" type="button">COPY READOUT <b>&#10064;</b></button>
+                <button id="export-report-button" class="text-action" type="button">EXPORT JSON <b>&#8595;</b></button>
+                <button id="rerun-button" class="text-action" type="button">RUN AGAIN <b>&#8635;</b></button>
+              </div>
+            </div>
+            <div class="panel-bottom readout-bottom"><span><i class="tiny-square"></i><b id="readout-status">READY</b></span><button id="analyze-button" class="button analyze-button" type="button" disabled>RUN ANALYSIS <b>&#8599;</b></button></div>
+          </section>
+        </section>
+        <div class="error-banner" id="error-banner" role="alert" hidden></div>
+        <footer><div class="footer-brand"><span class="footer-sigil">O</span><span>THE ORACLE <i>&middot;</i> LOCAL INFERENCE</span></div><span class="privacy-line"><span></span> PROCESSED IN MEMORY ON THIS DEVICE</span></footer>
+      </main>
+    </div>
+  </body>
+</html>

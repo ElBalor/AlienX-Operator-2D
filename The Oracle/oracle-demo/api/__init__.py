@@ -1,1 +1,0 @@
-"""Vercel FastAPI application package."""

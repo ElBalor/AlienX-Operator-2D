@@ -1,214 +1,309 @@
-"""Image-level Oracle: forensic stack -> SO(2) ISN -> complex QSA -> pooling.
+"""The Oracle: one multimodal model over image, video and audio.
 
-This implementation follows the Oracle proposal and AlienX/ISN principles
-without importing or modifying the Darcy-specific S02 code. It is a research
-prototype; its invariance properties must be measured, not assumed.
+Everything here is an isotropic stencil over a lattice. There is no convolution,
+no pretrained backbone, and no separate "image model plus av model" split — an
+image is the video branch with ``T = 1``, so the same weights and the same
+operator see both.
+
+Four decisions come out of one forward pass:
+
+* ``image``  — per-frame manipulation type, averaged over the frames that exist.
+  This is the head a still image is scored with, and it is trained by the same
+  frame labels the video branch sees.
+* ``video``  — which manipulation type the motion is.
+* ``audio``  — which manipulation type the speech is.
+* ``fused``  — which manipulation type the pair is jointly.
+
+The geometry is scale- and rotation-relative by construction: every edge feature
+is a distance divided by the node's own neighbour spacing and a direction
+projected into the node's own frame. Resampling the input therefore does not
+change what the operator is, which is what "the grid cannot collapse" means in
+practice.
 """
 
 from __future__ import annotations
 
-import math
-
 import torch
-from torch import nn
 import torch.nn.functional as F
+from torch import nn
 
-from .features import forensic_features
+from .branches import OracleAudioBranch, OracleImageBranch, OracleVideoBranch
+from .heads import (AutoregressiveHead, HeatSensor, OracleFusion, SelectiveSSM)
 
+# Manipulation types the model can name. Index 0 is always "real" (authentic);
+# the rest are the manipulation families it has been trained to recognise.
+MANIPULATION_TYPES: tuple[str, ...] = (
+    "real", "deepfake", "face2face", "faceswap", "neuraltextures",
+)
+DEFAULT_NUM_CLASSES = len(MANIPULATION_TYPES)
 
-def _grid(device: torch.device, size: int, dilation: int):
-    offsets = [(dy, dx) for dy in range(-2, 3) for dx in range(-2, 3)
-               if (dy or dx) and dy * dy + dx * dx <= 8]
-    ids = torch.arange(size * size, device=device).view(1, 1, size, size)
-    pad = 2 * dilation
-    padded = F.pad(ids.float(), (pad, pad, pad, pad), mode="reflect").long()[0, 0]
-    neighbors = torch.stack([
-        padded[pad + dy * dilation:pad + dy * dilation + size,
-               pad + dx * dilation:pad + dx * dilation + size].reshape(-1)
-        for dy, dx in offsets
-    ], dim=-1).unsqueeze(0)
-    axis = torch.linspace(-1.0, 1.0, size, device=device)
-    yy, xx = torch.meshgrid(axis, axis, indexing="ij")
-    coords = torch.stack((xx, yy), dim=-1).reshape(1, size * size, 2)
-    return coords, neighbors
-
-
-def _local_frame(field: torch.Tensor, coords: torch.Tensor):
-    """Build a gradient frame with a deterministic global inertia fallback."""
-    batch, height, width = field.shape
-    spacing = (2.0 / max(height - 1, 1), 2.0 / max(width - 1, 1))
-    gy, gx = torch.gradient(field, spacing=spacing, dim=(-2, -1))
-    grad = torch.stack((gx, gy), dim=-1).reshape(batch, -1, 2)
-    magnitude = grad.norm(dim=-1, keepdim=True)
-
-    weights = torch.softmax(field.flatten(1) / 0.2, dim=1)
-    center = (weights.unsqueeze(-1) * coords).sum(dim=1)
-    centered = coords - center[:, None, :]
-    covariance = torch.einsum("bn,bni,bnj->bij", weights, centered, centered)
-    _, vectors = torch.linalg.eigh(covariance)
-    fallback = vectors[:, :, -1]
-    sign = torch.sign((fallback * center).sum(dim=-1, keepdim=True))
-    sign = torch.where(sign == 0, torch.ones_like(sign), sign)
-    fallback = fallback * sign
-    fallback = fallback[:, None, :].expand(-1, height * width, -1)
-
-    scale = magnitude.mean(dim=1, keepdim=True).clamp_min(1e-8)
-    use_fallback = magnitude < 0.05 * scale
-    direction = torch.where(use_fallback, fallback, grad / magnitude.clamp_min(1e-8))
-    direction = direction / direction.norm(dim=-1, keepdim=True).clamp_min(1e-8)
-    perpendicular = torch.stack((-direction[..., 1], direction[..., 0]), dim=-1)
-    return direction, perpendicular
+# Named presets so a checkpoint carries a human-readable class set, not just a
+# number. "ffpp" is the FaceForensics++ families (the default). "universal"
+# is the Truth-Oracle set: it adds AI-generated imagery and real human art so
+# the model can separate an AI painting, a real painting and a deepfake instead
+# of only naming a video manipulation.
+MANIPULATION_PRESETS: dict[str, tuple[str, ...]] = {
+    "ffpp": MANIPULATION_TYPES,
+    "universal": (
+        "real", "ai_generated", "deepfake", "face2face", "faceswap",
+        "neuraltextures", "real_art",
+    ),
+}
 
 
-class IsotropicMessageBlock(nn.Module):
-    """24-neighbor radial messages gated by even angular harmonics."""
+def manipulation_types_for(preset: str | None = None,
+                           num_classes: int | None = None) -> tuple[str, ...]:
+    """Resolve a class-name tuple from a preset name or a class count."""
+    if preset is not None and preset in MANIPULATION_PRESETS:
+        types = MANIPULATION_PRESETS[preset]
+        if num_classes is None or num_classes == len(types):
+            return types
+    if num_classes is not None:
+        base = MANIPULATION_PRESETS.get("universal", MANIPULATION_TYPES)
+        if num_classes <= len(base):
+            return base[:num_classes]
+        return base + tuple(f"class_{i}" for i in range(len(base), num_classes))
+    return MANIPULATION_TYPES
 
-    def __init__(self, width: int, sigma_kernel: float = 1.2):
+
+class OracleMultimodal(nn.Module):
+    """Universal truth oracle: one stencil architecture over image, video and audio.
+
+    Args:
+        image_width / image_blocks / image_grid: image branch stencil stack.
+        video_width / video_blocks / video_grid: space-time branch.
+        audio_width / audio_blocks: spectrogram branch.
+        audio_freq_bins / audio_time_bins: audio lattice size.
+        fusion_width: shared width of the cross-modal fusion.
+        heads: attention heads in every QSA and the fusion attention.
+        frames: frames per clip the video branch expects.
+        delta_dim: width of the thermal delta-rule state (0 disables it).
+        use_ssm / use_autoregressive / use_heat_sensor: sequence read-outs.
+        dropout: dropout in QSA, fusion and the heads.
+    """
+
+    def __init__(self, *, image_width: int = 128, image_blocks: int = 3,
+                 image_grid: int = 24, video_width: int = 128,
+                 video_blocks: int = 2, video_grid: int = 8,
+                 audio_width: int = 128, audio_blocks: int = 3,
+                 audio_in_channels: int = 5, audio_freq_bins: int = 16,
+                 audio_time_bins: int = 32, fusion_width: int = 256,
+                 heads: int = 4, dropout: float = 0.2, frames: int = 8,
+                 delta_dim: int = 64, use_ssm: bool = True,
+                 use_autoregressive: bool = True, use_heat_sensor: bool = True,
+                 ssm_state_dim: int = 16, ssm_expand: int = 2,
+                 ar_hidden: int | None = None, heat_decay: float = 0.85,
+                 heat_threshold: float = 0.5,                  heat_temperature: float = 0.1,
+                 readout: str = "logborn", num_classes: int = DEFAULT_NUM_CLASSES,
+                 manipulation_types: tuple[str, ...] | None = None):
         super().__init__()
-        self.sigma_kernel = sigma_kernel
-        self.edge = nn.Sequential(nn.Linear(2 * width + 4, width), nn.GELU(),
-                                  nn.Linear(width, width))
-        self.node = nn.Sequential(nn.Linear(2 * width, width), nn.GELU(),
-                                  nn.Linear(width, width))
-        self.angular = nn.Linear(4, 1, bias=False)
-        self.norm = nn.LayerNorm(width)
-        self.res_scale = nn.Parameter(torch.tensor(0.1))
+        self.frames = frames
+        self.num_classes = num_classes
+        self.manipulation_types = (tuple(manipulation_types)
+                                   if manipulation_types is not None
+                                   else manipulation_types_for(num_classes=num_classes))
+        self.use_ssm = use_ssm
+        self.use_autoregressive = use_autoregressive
+        self.use_heat_sensor = use_heat_sensor and use_autoregressive
 
-    def forward(self, h, coords, e1, e2, neighbor_idx, sigma, depth):
-        batch, nodes, width = h.shape
-        count = neighbor_idx.shape[-1]
-        idx = neighbor_idx.expand(batch, -1, -1).reshape(batch, -1)
-        h_j = torch.gather(h, 1, idx[..., None].expand(-1, -1, width))
-        h_j = h_j.view(batch, nodes, count, width)
-        c_j = torch.gather(coords, 1, idx[..., None].expand(-1, -1, 2))
-        c_j = c_j.view(batch, nodes, count, 2)
-        delta = c_j - coords[:, :, None, :]
-        dx = (delta * e1[:, :, None, :]).sum(-1, keepdim=True)
-        dy = (delta * e2[:, :, None, :]).sum(-1, keepdim=True)
-        mag = torch.sqrt(dx.square() + dy.square() + 1e-8) / sigma[:, :, None, None].clamp_min(1e-8)
-        phase = torch.atan2(dy, dx)
-        harmonics = torch.cat((torch.cos(2 * phase), torch.sin(2 * phase),
-                               torch.cos(4 * phase), torch.sin(4 * phase)), dim=-1)
-        radial = torch.exp(-0.5 * (mag / self.sigma_kernel).square())
-        weight = torch.sigmoid(self.angular(harmonics)) * radial
-        h_i = h[:, :, None, :].expand(-1, -1, count, -1)
-        depth_i = depth[:, :, None, None].expand(-1, -1, count, -1)
-        edge = torch.cat((h_i, h_j, mag, torch.cos(phase), torch.sin(phase), depth_i), dim=-1)
-        messages = self.edge(edge) * weight
-        aggregate = messages.sum(dim=2) / weight.sum(dim=2).clamp_min(1e-8)
-        update = self.node(torch.cat((h, aggregate), dim=-1))
-        return h + self.res_scale * self.norm(update)
+        self.image_branch = OracleImageBranch(
+            width=image_width, blocks=image_blocks, grid_size=image_grid,
+            heads=heads, dropout=dropout, delta_dim=delta_dim,
+        )
+        self.image_head = nn.Sequential(
+            nn.LayerNorm(image_width), nn.Dropout(dropout),
+            nn.Linear(image_width, num_classes),
+        )
+        self.video_branch = OracleVideoBranch(
+            width=video_width, blocks=video_blocks, grid_size=video_grid,
+            heads=heads, dropout=dropout, delta_dim=delta_dim,
+        )
+        self.audio_branch = OracleAudioBranch(
+            in_channels=audio_in_channels, width=audio_width, blocks=audio_blocks,
+            freq_bins=audio_freq_bins, time_bins=audio_time_bins,
+            heads=heads, dropout=dropout, delta_dim=delta_dim,
+        )
 
+        heat_dim = HeatSensor.FEATURE_DIM if self.use_heat_sensor else 0
+        self.heat_dim = heat_dim
+        self.fusion = OracleFusion(
+            video_width=video_width, audio_width=audio_width, width=fusion_width,
+            heads=heads, dropout=dropout, video_heat_dim=heat_dim,
+            audio_heat_dim=heat_dim, readout=readout, num_classes=num_classes,
+        )
+        if use_ssm:
+            self.video_ssm = SelectiveSSM(video_width, state_dim=ssm_state_dim,
+                                          expand=ssm_expand, dropout=dropout)
+            self.audio_ssm = SelectiveSSM(audio_width, state_dim=ssm_state_dim,
+                                          expand=ssm_expand, dropout=dropout)
+        if use_autoregressive:
+            self.video_ar = AutoregressiveHead(video_width, classes=num_classes,
+                                               hidden=ar_hidden, dropout=dropout)
+            self.audio_ar = AutoregressiveHead(audio_width, classes=num_classes,
+                                               hidden=ar_hidden, dropout=dropout)
+        if self.use_heat_sensor:
+            self.video_heat = HeatSensor(decay=heat_decay, threshold=heat_threshold,
+                                         temperature=heat_temperature)
+            self.audio_heat = HeatSensor(decay=heat_decay, threshold=heat_threshold,
+                                         temperature=heat_temperature)
 
-class ComplexQSA(nn.Module):
-    """Complex-valued relational attention with a geometric phase term."""
+    # ------------------------------------------------------------------ config
+    def model_config(self) -> dict:
+        """Everything needed to rebuild this model exactly, for checkpoints."""
+        return {
+            "image_width": self.image_branch.width,
+            "image_blocks": len(self.image_branch.blocks),
+            "image_grid": self.image_branch.grid_size,
+            "video_width": self.video_branch.width,
+            "video_blocks": len(self.video_branch.blocks),
+            "video_grid": self.video_branch.grid_size,
+            "audio_width": self.audio_branch.width,
+            "audio_blocks": len(self.audio_branch.blocks),
+            "audio_freq_bins": self.audio_branch.freq_bins,
+            "audio_time_bins": self.audio_branch.time_bins,
+            "fusion_width": self.fusion.width,
+            "num_classes": self.num_classes,
+            "manipulation_types": list(self.manipulation_types),
+            "frames": self.frames,
+            "use_ssm": self.use_ssm,
+            "use_autoregressive": self.use_autoregressive,
+            "use_heat_sensor": self.use_heat_sensor,
+            "delta_dim": (self.image_branch.delta.delta_dim
+                          if self.image_branch.delta is not None else 0),
+        }
 
-    def __init__(self, width: int, heads: int = 4, dropout: float = 0.1):
-        super().__init__()
-        if width % heads:
-            raise ValueError("width must be divisible by heads")
-        self.width, self.heads, self.head_dim = width, heads, width // heads
-        self.qr, self.qi = nn.Linear(width, width), nn.Linear(width, width)
-        self.kr, self.ki = nn.Linear(width, width), nn.Linear(width, width)
-        self.vr, self.vi = nn.Linear(width, width), nn.Linear(width, width)
-        self.merge = nn.Linear(2 * width, width)
-        self.dropout = nn.Dropout(dropout)
-        self.norm = nn.LayerNorm(width)
+    # ----------------------------------------------------------------- forward
+    def frame_embeddings(self, rgb: torch.Tensor, forensic: torch.Tensor) -> torch.Tensor:
+        """Score every sampled frame with the image branch: ``[B,T,image_width]``."""
+        batch, frames = rgb.shape[0], rgb.shape[1]
+        flat_rgb = rgb.reshape(batch * frames, 3, *rgb.shape[-2:])
+        flat_forensic = forensic.reshape(batch * frames, 6, *forensic.shape[-2:])
+        return self.image_branch(flat_rgb, flat_forensic).reshape(batch, frames, -1)
 
-    def forward(self, x, phase):
-        batch, nodes, _ = x.shape
-        shape = (batch, nodes, self.heads, self.head_dim)
-        qr, qi = self.qr(x).view(shape).transpose(1, 2), self.qi(x).view(shape).transpose(1, 2)
-        kr, ki = self.kr(x).view(shape).transpose(1, 2), self.ki(x).view(shape).transpose(1, 2)
-        vr, vi = self.vr(x).view(shape).transpose(1, 2), self.vi(x).view(shape).transpose(1, 2)
-        scale = self.head_dim ** -0.5
-        real = (qr @ kr.transpose(-2, -1) + qi @ ki.transpose(-2, -1)) * scale
-        imag = (qi @ kr.transpose(-2, -1) - qr @ ki.transpose(-2, -1)) * scale
-        delta = phase[:, :, None] - phase[:, None, :]
-        score = real * torch.cos(delta[:, None]) + imag * torch.sin(delta[:, None])
-        attn = self.dropout(torch.softmax(score.float(), dim=-1).to(score.dtype))
-        out_r, out_i = attn @ vr, attn @ vi
-        out_r = out_r.transpose(1, 2).reshape(batch, nodes, self.width)
-        out_i = out_i.transpose(1, 2).reshape(batch, nodes, self.width)
-        return self.norm(x + self.merge(torch.cat((out_r, out_i), dim=-1)))
+    def forward(self, rgb: torch.Tensor, forensic: torch.Tensor,
+                audio: torch.Tensor,
+                video_mask: torch.Tensor | None = None,
+                audio_mask: torch.Tensor | None = None) -> dict:
+        """One clip in, four decisions out.
 
+        Args:
+            rgb: ``[B,T,3,H,W]`` frames in [0, 1].
+            forensic: ``[B,T,6,H,W]`` per-frame forensic channels.
+            audio: ``[B,C,F,T_a]`` spectrogram evidence.
+            video_mask: ``[B]`` bool, ``True`` where a frame stream exists.
+            audio_mask: ``[B]`` bool, ``True`` where audio exists.
 
-class OracleDetector(nn.Module):
-    """Six forensic channels, ISN-style spatial reasoning, QSA and pooling."""
+        Returns:
+            Dict with ``image``, ``video``, ``audio`` and ``fused`` logits, plus
+            the sequences, embeddings and AR/heat diagnostics.
+        """
+        if rgb.ndim != 5 or rgb.shape[2] != 3:
+            raise ValueError(f"rgb must be [B,T,3,H,W], got {tuple(rgb.shape)}")
+        if forensic.shape != (rgb.shape[0], rgb.shape[1], 6, *rgb.shape[-2:]):
+            raise ValueError("forensic must be [B,T,6,H,W] matching rgb")
 
-    def __init__(self, width: int = 128, blocks: int = 3, grid_size: int = 24,
-                 qsa_heads: int = 4, dropout: float = 0.1,
-                 input_mode: str = "forensic", spatial_encoder: str = "isn",
-                 attention: str = "complex", pooling: str = "attention"):
-        super().__init__()
-        if grid_size < 8:
-            raise ValueError("grid_size must be at least 8 for reflected neighborhoods")
-        if width % qsa_heads:
-            raise ValueError("width must be divisible by qsa_heads")
-        if input_mode not in {"forensic", "rgb"}:
-            raise ValueError("input_mode must be forensic or rgb")
-        if spatial_encoder not in {"isn", "none"}:
-            raise ValueError("spatial_encoder must be isn or none")
-        if attention not in {"complex", "real", "none"}:
-            raise ValueError("attention must be complex, real, or none")
-        if pooling not in {"attention", "mean"}:
-            raise ValueError("pooling must be attention or mean")
-        self.grid_size = grid_size
-        self.input_mode = input_mode
-        self.spatial_encoder = spatial_encoder
-        self.attention_kind = attention
-        self.pooling_kind = pooling
-        input_channels = 6 if input_mode == "forensic" else 3
-        self.input = nn.Sequential(nn.Linear(input_channels + 3, width), nn.GELU(), nn.LayerNorm(width))
-        self.blocks = nn.ModuleList([IsotropicMessageBlock(width) for _ in range(blocks)])
-        self.qsa = ComplexQSA(width, qsa_heads, dropout) if attention == "complex" else None
-        self.real_attention = (nn.MultiheadAttention(width, qsa_heads, dropout=dropout,
-                                                     batch_first=True)
-                               if attention == "real" else None)
-        self.real_attention_norm = nn.LayerNorm(width) if attention == "real" else None
-        self.pool_query = nn.Parameter(torch.empty(width))
-        nn.init.normal_(self.pool_query, std=width ** -0.5)
-        self.classifier = nn.Sequential(nn.LayerNorm(width), nn.Dropout(dropout),
-                                        nn.Linear(width, 2))
-
-    def forward(self, features: torch.Tensor):
-        input_channels = 6 if self.input_mode == "forensic" else 3
-        if features.ndim != 4 or features.shape[1] != input_channels:
-            raise ValueError(f"features must have shape [B,{input_channels},H,W]")
-        batch = features.shape[0]
-        size = self.grid_size
-        grid = F.adaptive_avg_pool2d(features.float(), (size, size))
-        coords, neighbors = _grid(grid.device, size, max(1, size // 16))
-        coords = coords.expand(batch, -1, -1)
-        if self.input_mode == "forensic":
-            field = grid[:, 0]
+        frame_features = self.frame_embeddings(rgb, forensic)
+        frame_logits = self.image_head(frame_features)      # [B, T, 2]
+        if video_mask is not None:
+            mask = video_mask.to(frame_logits.dtype).view(-1, 1, 1)
+            image_logits = ((frame_logits * mask).sum(dim=1)
+                            / mask.sum(dim=1).clamp_min(1.0))
         else:
-            field = 0.299 * grid[:, 0] + 0.587 * grid[:, 1] + 0.114 * grid[:, 2]
-        e1, e2 = _local_frame(field, coords)
-        distance_idx = neighbors.expand(batch, -1, -1).reshape(batch, -1)
-        points = torch.gather(coords, 1, distance_idx[..., None].expand(-1, -1, 2))
-        points = points.view(batch, size * size, -1, 2)
-        sigma = (points - coords[:, :, None, :]).norm(dim=-1).mean(dim=-1).clamp_min(1e-6)
-        depth_value = 0.5 * math.log(0.25 / 0.1)
-        depth = torch.full_like(field.flatten(1), depth_value)
+            image_logits = frame_logits.mean(dim=1)
 
-        token_inputs = torch.cat((grid.flatten(2).transpose(1, 2), coords,
-                                  depth[..., None]), dim=-1)
-        h = self.input(token_inputs)
-        if self.spatial_encoder == "isn":
-            for block in self.blocks:
-                h = block(h, coords, e1, e2, neighbors, sigma, depth)
-        phase = torch.atan2(e1[..., 1], e1[..., 0])
-        if self.attention_kind == "complex":
-            h = self.qsa(h, phase)
-        elif self.attention_kind == "real":
-            h = self.real_attention_norm(h + self.real_attention(h, h, h, need_weights=False)[0])
-        if self.pooling_kind == "attention":
-            weights = torch.softmax((h * self.pool_query).sum(dim=-1) / math.sqrt(h.shape[-1]), dim=-1)
-            pooled = torch.sum(h * weights[..., None], dim=1)
-        else:
-            pooled = h.mean(dim=1)
-        return self.classifier(pooled)
+        video_sequence, video_tokens = self.video_branch.forward_sequence(rgb, forensic)
+        audio_sequence, audio_tokens = self.audio_branch.forward_sequence(audio)
+        if self.use_ssm:
+            video_sequence = self.video_ssm(video_sequence)
+            audio_sequence = self.audio_ssm(audio_sequence)
 
-    def forward_rgb(self, rgb: torch.Tensor, ela: torch.Tensor):
-        return self.forward(forensic_features(rgb, ela))
+        out: dict = {"image": image_logits, "image_frames": frame_logits,
+                     "video_tokens": video_tokens, "audio_tokens": audio_tokens,
+                     "video_sequence": video_sequence, "audio_sequence": audio_sequence}
+
+        video_heat_features = audio_heat_features = None
+        if self.use_autoregressive:
+            video_ar = self.video_ar(video_sequence)
+            audio_ar = self.audio_ar(audio_sequence)
+            out.update({"video_residual": video_ar["residual"],
+                        "audio_residual": audio_ar["residual"],
+                        "video_step_logits": video_ar["logits"],
+                        "audio_step_logits": audio_ar["logits"]})
+            if self.use_heat_sensor:
+                video_heat = self.video_heat(video_ar["residual"])
+                audio_heat = self.audio_heat(audio_ar["residual"])
+                video_heat_features = video_heat["features"]
+                audio_heat_features = audio_heat["features"]
+                out.update({"video_heat": video_heat["heat"],
+                            "audio_heat": audio_heat["heat"],
+                            "video_spikes": video_heat["spikes"],
+                            "audio_spikes": audio_heat["spikes"],
+                            "video_spike_rate": video_heat["spike_rate"],
+                            "audio_spike_rate": audio_heat["spike_rate"]})
+
+        decisions = self.fusion(video_sequence, audio_sequence,
+                                video_mask=video_mask, audio_mask=audio_mask,
+                                video_heat=video_heat_features,
+                                audio_heat=audio_heat_features)
+        out.update({k: v for k, v in decisions.items()
+                    if k in {"fused", "video", "audio"}})
+        return out
+
+    # ------------------------------------------------------------ optimisation
+    def parameter_groups(self, lr: float, *, image_lr: float | None = None,
+                         video_lr: float | None = None,
+                         audio_lr: float | None = None,
+                         fusion_lr: float | None = None) -> list[dict]:
+        """Per-branch learning rates; falls back to one group when all are None."""
+        groups = []
+        if image_lr is not None:
+            groups.append({"params": list(self.image_branch.parameters())
+                           + list(self.image_head.parameters()), "lr": image_lr})
+        if video_lr is not None:
+            params = list(self.video_branch.parameters())
+            if self.use_ssm:
+                params += list(self.video_ssm.parameters())
+            if self.use_autoregressive:
+                params += list(self.video_ar.parameters())
+            groups.append({"params": params, "lr": video_lr})
+        if audio_lr is not None:
+            params = list(self.audio_branch.parameters())
+            if self.use_ssm:
+                params += list(self.audio_ssm.parameters())
+            if self.use_autoregressive:
+                params += list(self.audio_ar.parameters())
+            groups.append({"params": params, "lr": audio_lr})
+        if fusion_lr is not None:
+            groups.append({"params": list(self.fusion.parameters()), "lr": fusion_lr})
+        if not groups:
+            groups.append({"params": [p for p in self.parameters() if p.requires_grad],
+                           "lr": lr})
+        return groups
+
+    def trainable_parameter_count(self) -> int:
+        return sum(p.numel() for p in self.parameters() if p.requires_grad)
+
+
+def build_model(config: dict) -> OracleMultimodal:
+    """Rebuild a model from a checkpoint's ``model_config``."""
+    return OracleMultimodal(**{k: v for k, v in config.items()
+                               if k in _BUILD_KEYS})
+
+
+_BUILD_KEYS = {
+    "image_width", "image_blocks", "image_grid", "video_width", "video_blocks",
+    "video_grid", "audio_width", "audio_blocks", "audio_in_channels",
+    "audio_freq_bins", "audio_time_bins", "fusion_width", "heads", "dropout", "num_classes",
+    "manipulation_types", "frames", "delta_dim", "use_ssm", "use_autoregressive", "use_heat_sensor",
+    "ssm_state_dim", "ssm_expand", "ar_hidden", "heat_decay", "heat_threshold",
+    "heat_temperature", "readout",
+}
+
+
+def load_checkpoint(path, map_location="cpu"):
+    """Load a checkpoint and rebuild the model it describes."""
+    payload = torch.load(path, map_location=map_location, weights_only=False)
+    model = build_model(payload.get("model_config") or payload["config"])
+    state = payload.get("model") or payload.get("state_dict")
+    model.load_state_dict(state, strict=True)
+    return model, payload

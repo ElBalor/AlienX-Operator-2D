@@ -1,0 +1,10 @@
+fastapi>=0.110
+uvicorn[standard]>=0.27
+python-multipart>=0.0.9
+# torch (too large for Vercel serverless - run backend locally)
+# torchaudio (too large for Vercel serverless - run backend locally)
+# av (too large for Vercel serverless - run backend locally)
+Pillow>=10.0
+numpy>=1.24
+requests>=2.31
+yt-dlp>=2024.1
