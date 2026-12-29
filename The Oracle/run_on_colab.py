@@ -54,6 +54,18 @@ RUN_PRESET = "universal" if USE_IMAGES else "ffpp"
 
 IN_COLAB = "google.colab" in sys.modules
 
+if IN_COLAB:
+    try:
+        from google.colab import userdata
+        import os as _os
+        _tok = userdata.get("HF_TOKEN")
+        if _tok:
+            _os.environ.setdefault("HF_TOKEN", _tok)
+            _os.environ.setdefault("HUGGING_FACE_HUB_TOKEN", _tok)
+            print("HF_TOKEN loaded from Colab secrets", flush=True)
+    except Exception:
+        pass
+
 
 def run(command: str) -> None:
     print(f"\n$ {command}", flush=True)
